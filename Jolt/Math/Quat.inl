@@ -29,7 +29,7 @@ Quat Quat::operator * (QuatArg inRHS) const
 #endif
 
 	// Negate last (logical) component.
-	m3 = _mm_xor_ps(_mm_set_ps(-0.0f, 0.0f, 0.0f, 0.0f), m3);
+	m3 = _mm_xor_ps(_mm_castsi128_ps(_mm_set_epi32(int(0x80000000), 0, 0, 0)), m3);
 
 #ifdef JPH_USE_FMADD
 	__m128 m5 = _mm_fnmadd_ps(cabc, yzxz, m3);
@@ -67,6 +67,32 @@ Quat Quat::operator * (QuatArg inRHS) const
 	float32x4_t m5 = vmulq_f32(cabc, yzxz);
 	float32x4_t m6 = vsubq_f32(m4, m5);
 	float32x4_t m7 = vaddq_f32(m3, m6);
+
+	return Quat(Vec4(m7));
+#elif defined(JPH_USE_VSX)
+	Vec4::Type abcd = mValue.mValue;
+	Vec4::Type xyzw = inRHS.mValue.mValue;
+
+	Vec4::Type abca = __builtin_shufflevector(abcd, abcd, 0, 1, 2, 0);
+	Vec4::Type bcab = __builtin_shufflevector(abcd, abcd, 1, 2, 0, 1);
+	Vec4::Type cabc = __builtin_shufflevector(abcd, abcd, 2, 0, 1, 2);
+	Vec4::Type dddd = vec_splat(abcd, 3);
+
+	Vec4::Type wwwx = __builtin_shufflevector(xyzw, xyzw, 3, 3, 3, 0);
+	Vec4::Type zxyy = __builtin_shufflevector(xyzw, xyzw, 2, 0, 1, 1);
+	Vec4::Type yzxz = __builtin_shufflevector(xyzw, xyzw, 1, 2, 0, 2);
+
+	Vec4::Type m1 = vec_mul(abca, wwwx);
+	Vec4::Type m2 = vec_mul(bcab, zxyy);
+	Vec4::Type m3 = vec_add(m1, m2);
+
+	const UVec4::Type w_neg_mask = { 0, 0, 0, 0x80000000u };
+	m3 = (Vec4::Type)vec_xor((UVec4::Type)m3, w_neg_mask);
+
+	Vec4::Type m4 = vec_mul(dddd, xyzw);
+	Vec4::Type m5 = vec_mul(cabc, yzxz);
+	Vec4::Type m6 = vec_sub(m4, m5);
+	Vec4::Type m7 = vec_add(m3, m6);
 
 	return Quat(Vec4(m7));
 #else
@@ -111,7 +137,7 @@ Quat Quat::sMultiplyImaginary(Vec3Arg inLHS, QuatArg inRHS)
 #endif
 
 	// Negate last (logical) component.
-	m3 = _mm_xor_ps(_mm_set_ps(-0.0f, 0.0f, 0.0f, 0.0f), m3);
+	m3 = _mm_xor_ps(_mm_castsi128_ps(_mm_set_epi32(int(0x80000000), 0, 0, 0)), m3);
 
 	__m128 m4 = _mm_mul_ps(cabc, yzxz);
 
@@ -138,6 +164,29 @@ Quat Quat::sMultiplyImaginary(Vec3Arg inLHS, QuatArg inRHS)
 
 	float32x4_t m4 = vmulq_f32(cabc, yzxz);
 	float32x4_t m7 = vsubq_f32(m3, m4);
+
+	return Quat(Vec4(m7));
+#elif defined(JPH_USE_VSX)
+	Vec4::Type abc0 = inLHS.mValue;
+	Vec4::Type xyzw = inRHS.mValue.mValue;
+
+	Vec4::Type abca = __builtin_shufflevector(abc0, abc0, 0, 1, 2, 0);
+	Vec4::Type bcab = __builtin_shufflevector(abc0, abc0, 1, 2, 0, 1);
+	Vec4::Type cabc = __builtin_shufflevector(abc0, abc0, 2, 0, 1, 2);
+
+	Vec4::Type wwwx = __builtin_shufflevector(xyzw, xyzw, 3, 3, 3, 0);
+	Vec4::Type zxyy = __builtin_shufflevector(xyzw, xyzw, 2, 0, 1, 1);
+	Vec4::Type yzxz = __builtin_shufflevector(xyzw, xyzw, 1, 2, 0, 2);
+
+	Vec4::Type m1 = vec_mul(abca, wwwx);
+	Vec4::Type m2 = vec_mul(bcab, zxyy);
+	Vec4::Type m3 = vec_add(m1, m2);
+
+	const UVec4::Type w_neg_mask = { 0, 0, 0, 0x80000000u };
+	m3 = (Vec4::Type)vec_xor((UVec4::Type)m3, w_neg_mask);
+
+	Vec4::Type m4 = vec_mul(cabc, yzxz);
+	Vec4::Type m7 = vec_sub(m3, m4);
 
 	return Quat(Vec4(m7));
 #else
@@ -418,7 +467,7 @@ Vec3 Quat::InverseRotate(Vec3Arg inValue) const
 Vec3 Quat::RotateAxisX() const
 {
 	// This is *this * Vec3::sAxisX() written out:
-	JPH_ASSERT(IsNormalized());
+	JPH_ASSERT(IsNormalized(2.0e-5f));
 	Vec4 t = mValue + mValue;
 	return Vec3(t.SplatX() * mValue + (t.SplatW() * mValue.Swizzle<SWIZZLE_W, SWIZZLE_Z, SWIZZLE_Y, SWIZZLE_X>()).FlipSign<1, 1, -1, 1>() - Vec4(1, 0, 0, 0));
 }
@@ -426,7 +475,7 @@ Vec3 Quat::RotateAxisX() const
 Vec3 Quat::RotateAxisY() const
 {
 	// This is *this * Vec3::sAxisY() written out:
-	JPH_ASSERT(IsNormalized());
+	JPH_ASSERT(IsNormalized(2.0e-5f));
 	Vec4 t = mValue + mValue;
 	return Vec3(t.SplatY() * mValue + (t.SplatW() * mValue.Swizzle<SWIZZLE_Z, SWIZZLE_W, SWIZZLE_X, SWIZZLE_Y>()).FlipSign<-1, 1, 1, 1>() - Vec4(0, 1, 0, 0));
 }
@@ -434,7 +483,7 @@ Vec3 Quat::RotateAxisY() const
 Vec3 Quat::RotateAxisZ() const
 {
 	// This is *this * Vec3::sAxisZ() written out:
-	JPH_ASSERT(IsNormalized());
+	JPH_ASSERT(IsNormalized(2.0e-5f));
 	Vec4 t = mValue + mValue;
 	return Vec3(t.SplatZ() * mValue + (t.SplatW() * mValue.Swizzle<SWIZZLE_Y, SWIZZLE_X, SWIZZLE_W, SWIZZLE_Z>()).FlipSign<1, -1, 1, 1>() - Vec4(0, 0, 1, 0));
 }

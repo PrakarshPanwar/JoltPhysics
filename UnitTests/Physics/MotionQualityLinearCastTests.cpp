@@ -7,6 +7,8 @@
 #include "Layers.h"
 #include "LoggingContactListener.h"
 #include "LoggingBodyActivationListener.h"
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
 
 TEST_SUITE("MotionQualityLinearCastTests")
 {
@@ -375,5 +377,103 @@ TEST_SUITE("MotionQualityLinearCastTests")
 		CHECK_APPROX_EQUAL(box2.GetPosition(), new_pos2);
 		CHECK_APPROX_EQUAL(box2.GetLinearVelocity(), new_velocity);
 		CHECK_APPROX_EQUAL(box2.GetAngularVelocity(), Vec3::sZero());
+	}
+
+	// Many linear cast boxes hitting inactive boxes, so that these are activated in more than one batch while the CCD contacts are resolved, then one of them is hit again
+	TEST_CASE("TestLinearCastBoxesVsManyInactiveDiscreteBoxes")
+	{
+		PhysicsTestContext c(1.0f / cFrequency, 1);
+		c.ZeroGravity();
+
+		// Register listener
+		LoggingContactListener listener;
+		c.GetSystem()->SetContactListener(&listener);
+
+		// More inactive boxes than are activated in one batch (64), each hit halfway through the step
+		constexpr int cNumBoxes = 65;
+		Array<Body *> inactive;
+		for (int i = 0; i < cNumBoxes; ++i)
+		{
+			Vec3 offset(0, 0, 2.0f * i);
+
+			Body &box1 = c.CreateBox(cPos1 + offset, Quat::sIdentity(), EMotionType::Dynamic, EMotionQuality::LinearCast, Layers::MOVING, Vec3::sReplicate(cBoxExtent));
+			box1.SetLinearVelocity(cVelocity);
+
+			Body &box2 = c.CreateBox(cPos2 + offset, Quat::sIdentity(), EMotionType::Dynamic, EMotionQuality::Discrete, Layers::MOVING, Vec3::sReplicate(cBoxExtent), EActivation::DontActivate);
+			CHECK(!box2.IsActive());
+			inactive.push_back(&box2);
+		}
+
+		// A linear cast box that hits the first of them from the other side later in the step, when it has already been activated
+		Body &box3 = c.CreateBox(cPos2 + Vec3(2.5f, 0, 0), Quat::sIdentity(), EMotionType::Dynamic, EMotionQuality::LinearCast, Layers::MOVING, Vec3::sReplicate(cBoxExtent));
+		box3.SetLinearVelocity(-cVelocity);
+
+		c.SimulateSingleStep();
+
+		// All boxes have been activated and the last one hit the first box, which has no CCD body
+		for (const Body *box2 : inactive)
+			CHECK(box2->IsActive());
+		CHECK(listener.Contains(LoggingContactListener::EType::Add, box3.GetID(), inactive[0]->GetID()));
+		Vec3 new_velocity = -0.25f * cVelocity;
+		CHECK_APPROX_EQUAL(box3.GetLinearVelocity(), new_velocity);
+		CHECK_APPROX_EQUAL(inactive[0]->GetLinearVelocity(), new_velocity);
+	}
+
+	// A box that lands flat on two static bodies with level tops hits both at the same fraction.
+	// Which of the two is taken as the hit must not depend on the order in which they were added to
+	// the physics system, as long as their body IDs are the same.
+	TEST_CASE("TestLinearCastHitIndependentOfBodyAddOrder")
+	{
+		struct Result
+		{
+			RVec3	mPosition;
+			Quat	mRotation;
+			Vec3	mLinearVelocity;
+			Vec3	mAngularVelocity;
+		};
+
+		auto simulate = [](bool inFloorFirst) {
+			const BodyID cFloorID(0), cStripID(1), cBoxID(2);
+
+			PhysicsTestContext c(1.0f / cFrequency, 1);
+			BodyInterface &bi = c.GetBodyInterface();
+
+			// A large floor and a narrow strip lying in it, both with their top at Y = 0
+			BodyCreationSettings floor(new BoxShape(Vec3(100.0f, 1.0f, 100.0f)), RVec3(0, -1, 0), Quat::sIdentity(), EMotionType::Static, Layers::NON_MOVING);
+			BodyCreationSettings strip(new BoxShape(Vec3(8.0f, 1.0f, 0.5f)), RVec3(0, -1, 0.5_r), Quat::sIdentity(), EMotionType::Static, Layers::NON_MOVING);
+			if (inFloorFirst)
+			{
+				bi.AddBody(bi.CreateBodyWithID(cFloorID, floor)->GetID(), EActivation::DontActivate);
+				bi.AddBody(bi.CreateBodyWithID(cStripID, strip)->GetID(), EActivation::DontActivate);
+			}
+			else
+			{
+				bi.AddBody(bi.CreateBodyWithID(cStripID, strip)->GetID(), EActivation::DontActivate);
+				bi.AddBody(bi.CreateBodyWithID(cFloorID, floor)->GetID(), EActivation::DontActivate);
+			}
+
+			// A flat box that lies across the edge of the strip, moving down fast enough to be cast
+			BodyCreationSettings box(new BoxShape(Vec3(1.0f, 0.1f, 0.3f)), RVec3(0, 3.75_r, 1), Quat::sRotation(Vec3::sAxisY(), 0.6f), EMotionType::Dynamic, Layers::MOVING);
+			box.mMotionQuality = EMotionQuality::LinearCast;
+			box.mLinearVelocity = Vec3(0, -9.0f, 0);
+			Body &body = *bi.CreateBodyWithID(cBoxID, box);
+			bi.AddBody(body.GetID(), EActivation::Activate);
+
+			c.Simulate(2.0f);
+
+			return Result { body.GetPosition(), body.GetRotation(), body.GetLinearVelocity(), body.GetAngularVelocity() };
+		};
+
+		Result floor_first = simulate(true);
+		Result strip_first = simulate(false);
+
+		// The box has landed
+		CHECK(floor_first.mPosition.GetY() < 0.2_r);
+
+		// The results must be bitwise identical
+		CHECK(floor_first.mPosition == strip_first.mPosition);
+		CHECK(floor_first.mRotation == strip_first.mRotation);
+		CHECK(floor_first.mLinearVelocity == strip_first.mLinearVelocity);
+		CHECK(floor_first.mAngularVelocity == strip_first.mAngularVelocity);
 	}
 }

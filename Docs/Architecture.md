@@ -252,7 +252,7 @@ Note that after you call Create, the shape is cached and ShapeSettings keeps a r
 There are two ways of serializing data:
 
 * The uncooked data can be serialized using the [ObjectStream](@ref ObjectStream) system (either in [binary](@ref ObjectStreamBinaryOut) or in [text](@ref ObjectStreamTextOut) format), data stored in this way is likely to be compatible with future versions of the library (although there is no 100% guarantee of this).
-* The cooked data can be serialized using the [SaveBinaryState](@ref Shape::SaveBinaryState) interface that various objects provide. Data stored in this way is optimized for simulation performance and loading speed but is very likely to change between versions of the library, so this should never be your primary data format.
+* The cooked data can be serialized using the [SaveBinaryState](@ref Shape::SaveBinaryState) interface that various objects provide. Data stored in this way is optimized for simulation performance and loading speed but is very likely to change between versions of the library, so this should never be your primary data format. Check for [API changes marked with SBS](APIChanges.md) to see if library versions are compatible. The serialization format also depends on the `JPH_DOUBLE_PRECISION` and `JPH_OBJECT_LAYER_BITS` defines.
 
 An example of saving a shape in binary format:
 
@@ -305,6 +305,8 @@ A possible pattern for serializing binary data in your own engine could be:
   * At cooking time create a StaticCompoundShape.
   * Before writing the shape to the binary blob with Shape::SaveWithChildren it inserts all leaf shapes (the Shape associated with the child EngineShape) in the Shape::ShapeToIDMap so they won't be included in the binary blob.
   * Before loading the binary blob with Shape::sRestoreWithChildren prepopulate the Shape::IDToShapeMap with the pointers to the restored Shape's from the child EngineShapes (this again assumes that your own serialization system is capable of restoring the pointers between EngineCompoundShape and the child EntityShapes).
+  
+Please use the serialization functions on trusted data only. ObjectStreamIn verifies the structure of the input stream, but doesn't validate individual members. E.g. maniplulate the data so an array has `UINT_MAX` entries and the library will most likely crash while trying to allocate a very large data block. The RestoreBinaryState function doesn't even validate the structure (for performance reasons) and will crash on any corrupted data or data stored by an incompatible version of the library. If the data cannot be trusted, use a checksum or a digital signature to verify the integrity of the data before passing it to the library.
 
 ### Convex Radius {#convex-radius}
 
@@ -572,6 +574,8 @@ The most common collision tests are:
 * Casting a shape (sweeping it from a start to an end position and finding collisions along the way): NarrowPhaseQuery::CastShape, TransformedShape::CastShape, CollisionDispatch::sCastShapeVsShapeWorldSpace.
 * Checking if a shape contains a point: BroadPhaseQuery::CollidePoint, NarrowPhaseQuery::CollidePoint, TransformedShape::CollidePoint, Shape::CollidePoint.
 
+Ray casts against triangle meshes can miss when a ray passes exactly along an edge shared by two triangles because of floating-point rounding. If false negatives at such boundaries are unacceptable, use a small shape cast (for example, a sphere) with NarrowPhaseQuery::CastShape - this sweeps a volume rather than an exact ray - or cast additional rays with slightly offset origins and use the nearest hit.
+
 The following sections describe the collision detection system in more detail.
 
 ## Broad Phase {#broad-phase}
@@ -801,7 +805,7 @@ Some caveats:
 
 * The same source code must be used to compile the library on all platforms.
 * The source code must be compiled with the same defines, e.g. you can't have one platform using JPH_DOUBLE_PRECISION and another not.
-* Broadphase queries (BroadPhaseQuery) are NOT deterministic because the broad phase can be modified from multiple threads. As bodies are modified, their bounding boxes get widened until the next maintenance update. This may be several calls to PhysicsSystem::Update later. If you want to do a broadphase query determinisically then create a custom CollisionCollector that in its AddHit function repeats the query against the actual bounding box of the body (Body::GetWorldSpaceBounds) and accept only hits that collide with this bounding box. Also ensure that you order the results consistently.
+* Broadphase queries (BroadPhaseQuery) are NOT deterministic because the broad phase can be modified from multiple threads. As bodies are modified, their bounding boxes get widened until the next maintenance update. This may be several calls to PhysicsSystem::Update later. If you want to do a broadphase query deterministically then create a custom CollisionCollector that in its AddHit function repeats the query against the actual bounding box of the body (Body::GetWorldSpaceBounds) and accept only hits that collide with this bounding box. Also ensure that you order the results consistently.
 * Narrowphase queries (NarrowPhaseQuery) will return consistent results, but the order in which the results are received can change. This is again due the fact that the broadphase can be modified from multiple threads.
 * Various listener classes (BodyActivationListener, PhysicsStepListener, SoftBodyContactListener and ContactListener) are called from multiple threads. This means the order in which you receive callbacks is not deterministic. You may need to store and sort the information from these callbacks if your logic depends on information from multiple callbacks.
 * PhysicsSystem::GetActiveBodies will return the list of active bodies in a non-deterministic order (because bodies are activated from multiple threads).

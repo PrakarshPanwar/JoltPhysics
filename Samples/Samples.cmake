@@ -16,6 +16,8 @@ set(SAMPLES_SRC_FILES
 	${SAMPLES_ROOT}/Tests/BroadPhase/BroadPhaseTest.h
 	${SAMPLES_ROOT}/Tests/Character/CharacterBaseTest.cpp
 	${SAMPLES_ROOT}/Tests/Character/CharacterBaseTest.h
+	${SAMPLES_ROOT}/Tests/Character/CharacterGatheringTest.cpp
+	${SAMPLES_ROOT}/Tests/Character/CharacterGatheringTest.h
 	${SAMPLES_ROOT}/Tests/Character/CharacterPlanetTest.cpp
 	${SAMPLES_ROOT}/Tests/Character/CharacterPlanetTest.h
 	${SAMPLES_ROOT}/Tests/Character/CharacterTest.cpp
@@ -342,6 +344,18 @@ set(SAMPLES_ASSETS
 	${PHYSICS_REPO_ROOT}/Assets/terrain2.bof
 )
 
+# Optional assets used by the samples (downloaded through Assets/download_hair.sh), only packaged when they exist
+set(SAMPLES_ASSETS_OPTIONAL
+	${PHYSICS_REPO_ROOT}/Assets/wCurly.hair
+	${PHYSICS_REPO_ROOT}/Assets/wStraight.hair
+	${PHYSICS_REPO_ROOT}/Assets/wWavy.hair
+)
+foreach(ASSET_FILE ${SAMPLES_ASSETS_OPTIONAL})
+	if (EXISTS ${ASSET_FILE})
+		list(APPEND SAMPLES_ASSETS ${ASSET_FILE})
+	endif()
+endforeach()
+
 # Group source files
 source_group(TREE ${SAMPLES_ROOT} FILES ${SAMPLES_SRC_FILES})
 
@@ -364,12 +378,51 @@ if (APPLE)
 	set_property(TARGET Samples PROPERTY MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/iOS/SamplesInfo.plist")
 	set_property(TARGET Samples PROPERTY XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.joltphysics.samples")
 	set_property(TARGET Samples PROPERTY BUILD_RPATH "/usr/local/lib" INSTALL_RPATH "/usr/local/lib") # to find the Vulkan shared lib
+	if (IOS)
+		# Build for both iPhone and iPad
+		set_property(TARGET Samples PROPERTY XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
+	endif()
+
+	# Suppress false positives of the Thread Performance Checker
+	if (XCODE)
+		set_property(TARGET Samples PROPERTY XCODE_GENERATE_SCHEME TRUE)
+		set_property(TARGET Samples PROPERTY XCODE_SCHEME_ENVIRONMENT "PERFC_SUPPRESSION_FILE=${CMAKE_CURRENT_SOURCE_DIR}/macOS/ThreadPerformanceChecker.supp")
+	endif()
+elseif (ANDROID)
+	# Android configuration, the samples are a shared library that is loaded by NativeActivity
+	add_library(Samples SHARED ${SAMPLES_SRC_FILES})
+	target_link_options(Samples PRIVATE "-uANativeActivity_onCreate")
 else()
 	add_executable(Samples ${SAMPLES_SRC_FILES})
 endif()
 target_include_directories(Samples PUBLIC ${SAMPLES_ROOT})
 target_link_libraries(Samples LINK_PUBLIC TestFramework)
 target_precompile_headers(Samples PUBLIC ${SAMPLES_ROOT}/Samples.h)
+
+if (EMSCRIPTEN)
+	# Output a html page that loads the samples
+	set_target_properties(Samples PROPERTIES SUFFIX ".html")
+	set(SAMPLES_SHELL_FILE ${PHYSICS_REPO_ROOT}/Build/Web/shell.html)
+	target_link_options(Samples PRIVATE "SHELL:--shell-file ${SAMPLES_SHELL_FILE}")
+
+	# JSPI is needed to suspend the WASM code every frame and while waiting for WebGPU
+	target_link_options(Samples PRIVATE -sJSPI -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=268435456)
+	if (JPH_USE_WASM_THREADS)
+		target_link_options(Samples PRIVATE -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency)
+	endif()
+
+	# Package the assets in the virtual file system
+	set(SAMPLES_PRELOAD_FILES ${TEST_FRAMEWORK_ASSETS} ${SAMPLES_ASSETS})
+	foreach(ASSET_FILE ${SAMPLES_PRELOAD_FILES})
+		string(REPLACE ${PHYSICS_REPO_ROOT} "" ASSET_DST ${ASSET_FILE}) # Results in e.g. /Assets/UI.tga
+		target_link_options(Samples PRIVATE "SHELL:--preload-file ${ASSET_FILE}@${ASSET_DST}")
+	endforeach()
+	foreach(SHADER_FILE ${JOLT_PHYSICS_WGSL_SHADERS})
+		cmake_path(GET SHADER_FILE FILENAME SHADER_NAME)
+		target_link_options(Samples PRIVATE "SHELL:--preload-file ${SHADER_FILE}@/Jolt/Shaders/${SHADER_NAME}")
+	endforeach()
+	set_property(TARGET Samples PROPERTY LINK_DEPENDS ${SAMPLES_SHELL_FILE} ${SAMPLES_PRELOAD_FILES} ${JOLT_PHYSICS_WGSL_SHADERS})
+endif()
 
 # Set the correct working directory
 set_property(TARGET Samples PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${PHYSICS_REPO_ROOT}")

@@ -20,6 +20,8 @@ public:
 	using Type = __m128;
 #elif defined(JPH_USE_NEON)
 	using Type = float32x4_t;
+#elif defined(JPH_USE_VSX)
+	using Type = __vector float;
 #else
 	using Type = struct { float mData[4]; };
 #endif
@@ -115,6 +117,11 @@ public:
 	JPH_INLINE float			GetY() const									{ return vgetq_lane_f32(mValue, 1); }
 	JPH_INLINE float			GetZ() const									{ return vgetq_lane_f32(mValue, 2); }
 	JPH_INLINE float			GetW() const									{ return vgetq_lane_f32(mValue, 3); }
+#elif defined(JPH_USE_VSX)
+	JPH_INLINE float			GetX() const									{ return vec_extract(mValue, 0); }
+	JPH_INLINE float			GetY() const									{ return vec_extract(mValue, 1); }
+	JPH_INLINE float			GetZ() const									{ return vec_extract(mValue, 2); }
+	JPH_INLINE float			GetW() const									{ return vec_extract(mValue, 3); }
 #else
 	JPH_INLINE float			GetX() const									{ return mF32[0]; }
 	JPH_INLINE float			GetY() const									{ return mF32[1]; }
@@ -145,7 +152,7 @@ public:
 	/// Test if vector is near zero
 	JPH_INLINE bool				IsNearZero(float inMaxDistSq = 1.0e-12f) const;
 
-	/// Test if vector is normalized
+	/// Test if length^2 of this vector is within the range [1 - inTolerance, 1 + inTolerance]
 	JPH_INLINE bool				IsNormalized(float inTolerance = 1.0e-6f) const;
 
 	/// Test if vector contains NaN elements

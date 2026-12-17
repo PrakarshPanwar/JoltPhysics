@@ -318,6 +318,7 @@ JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, CharacterTest)
 JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, CharacterVirtualTest)
 JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, CharacterSpaceShipTest)
 JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, CharacterPlanetTest)
+JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, CharacterGatheringTest)
 
 static TestNameAndRTTI sCharacterTests[] =
 {
@@ -325,6 +326,7 @@ static TestNameAndRTTI sCharacterTests[] =
 	{ "Character Virtual",					JPH_RTTI(CharacterVirtualTest) },
 	{ "Character Virtual vs Space Ship",	JPH_RTTI(CharacterSpaceShipTest) },
 	{ "Character Virtual vs Planet",		JPH_RTTI(CharacterPlanetTest) },
+	{ "Character Gathering",				JPH_RTTI(CharacterGatheringTest) },
 };
 
 JPH_DECLARE_RTTI_FOR_FACTORY(JPH_NO_EXPORT, WaterShapeTest)
@@ -488,8 +490,8 @@ SamplesApp::SamplesApp(const String &inCommandLine) :
 	// Set shader loader
 	mComputeSystem = &mRenderer->GetComputeSystem();
 	mComputeSystem->mShaderLoader = [](const char *inName, Array<uint8> &outData, String &outError) {
-	#ifdef JPH_PLATFORM_MACOS
-		// In macOS the shaders are copied to the bundle
+	#if defined(JPH_PLATFORM_MACOS) || defined(JPH_PLATFORM_IOS) || defined(JPH_PLATFORM_ANDROID)
+		// In macOS / iOS the shaders are copied to the bundle, on Android they are packaged in the APK
 		String base_path = "Jolt/Shaders/";
 	#else
 		// On other platforms they are in the Jolt source folder
@@ -537,6 +539,7 @@ SamplesApp::SamplesApp(const String &inCommandLine) :
 			mDebugUI->ShowMenu(test_settings);
 		});
 		mDebugUI->CreateTextButton(main_menu, "Restart Test (R)", [this]() { StartTest(mTestClass); });
+		mDebugUI->CreateTextButton(main_menu, "Pause / Unpause (P)", [this]() { Pause(!IsPaused()); });
 		mDebugUI->CreateTextButton(main_menu, "Run All Tests", [this]() { RunAllTests(); });
 		mDebugUI->CreateTextButton(main_menu, "Next Test (N)", [this]() { NextTest(); });
 		mDebugUI->CreateTextButton(main_menu, "Take Snapshot", [this]() { TakeSnapshot(); });
@@ -559,7 +562,6 @@ SamplesApp::SamplesApp(const String &inCommandLine) :
 		#ifdef JPH_CUSTOM_MEMORY_HOOK_ENABLED
 			mDebugUI->CreateCheckBox(phys_settings, "Enable Checking Memory Hook", IsCustomMemoryHookEnabled(), [](UICheckBox::EState inState) { EnableCustomMemoryHook(inState == UICheckBox::STATE_CHECKED); });
 		#endif
-			mDebugUI->CreateCheckBox(phys_settings, "Deterministic Simulation", mPhysicsSettings.mDeterministicSimulation, [this](UICheckBox::EState inState) { mPhysicsSettings.mDeterministicSimulation = inState == UICheckBox::STATE_CHECKED; mPhysicsSystem->SetPhysicsSettings(mPhysicsSettings); });
 			mDebugUI->CreateCheckBox(phys_settings, "Constraint Warm Starting", mPhysicsSettings.mConstraintWarmStart, [this](UICheckBox::EState inState) { mPhysicsSettings.mConstraintWarmStart = inState == UICheckBox::STATE_CHECKED; mPhysicsSystem->SetPhysicsSettings(mPhysicsSettings); });
 			mDebugUI->CreateCheckBox(phys_settings, "Use Body Pair Contact Cache", mPhysicsSettings.mUseBodyPairContactCache, [this](UICheckBox::EState inState) { mPhysicsSettings.mUseBodyPairContactCache = inState == UICheckBox::STATE_CHECKED; mPhysicsSystem->SetPhysicsSettings(mPhysicsSettings); });
 			mDebugUI->CreateCheckBox(phys_settings, "Contact Manifold Reduction", mPhysicsSettings.mUseManifoldReduction, [this](UICheckBox::EState inState) { mPhysicsSettings.mUseManifoldReduction = inState == UICheckBox::STATE_CHECKED; mPhysicsSystem->SetPhysicsSettings(mPhysicsSettings); });
@@ -693,9 +695,9 @@ SamplesApp::SamplesApp(const String &inCommandLine) :
 	Array<String> args;
 	StringToVector(ToLower(inCommandLine), args, " ");
 
-	// Remove entries starting with `-`
+	// Remove empty entries (e.g. due to a trailing space) and entries starting with `-`
 	for (int i = (int)args.size() - 1; i >= 0; --i)
-		if (!args[i].empty() && args[i].at(0) == '-')
+		if (args[i].empty() || args[i].at(0) == '-')
 			args.erase(args.begin() + i);
 
 	// Get test name from command line

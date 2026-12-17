@@ -87,6 +87,7 @@ set(JOLT_PHYSICS_SRC_FILES
 	${JOLT_PHYSICS_ROOT}/Core/TempAllocator.h
 	${JOLT_PHYSICS_ROOT}/Core/TickCounter.cpp
 	${JOLT_PHYSICS_ROOT}/Core/TickCounter.h
+	${JOLT_PHYSICS_ROOT}/Core/TSANSuppressions.h
 	${JOLT_PHYSICS_ROOT}/Core/UnorderedMap.h
 	${JOLT_PHYSICS_ROOT}/Core/UnorderedMapFwd.h
 	${JOLT_PHYSICS_ROOT}/Core/UnorderedSet.h
@@ -479,7 +480,11 @@ if (ENABLE_OBJECT_STREAM)
 	)
 endif()
 
-if (JPH_USE_DX12 OR JPH_USE_VK OR JPH_USE_MTL OR JPH_USE_CPU_COMPUTE)
+if (NOT EMSCRIPTEN)
+	set(JPH_USE_WGPU OFF)
+endif()
+
+if (JPH_USE_DX12 OR JPH_USE_VK OR JPH_USE_MTL OR JPH_USE_WGPU OR JPH_USE_CPU_COMPUTE)
 	# Compute shaders
 	set(JOLT_PHYSICS_SHADERS
 		${JOLT_PHYSICS_ROOT}/Shaders/HairApplyDeltaTransform.hlsl
@@ -665,6 +670,13 @@ if (APPLE)
 			${JOLT_PHYSICS_ROOT}/Compute/MTL/ComputeSystemMTLImpl.h
 		)
 
+		# Determine target for shader compiler
+		if (IOS)
+			set(METAL_SDK_TARGET "iphonesimulator")
+		else()
+			set(METAL_SDK_TARGET "macosx")
+		endif()
+
 		find_program(DXC_COMPILER NAMES dxc)
 		find_program(SPIRV_CROSS_COMPILER NAMES spirv-cross)
 		if (NOT DXC_COMPILER)
@@ -672,30 +684,25 @@ if (APPLE)
 		elseif (NOT SPIRV_CROSS_COMPILER)
 			MESSAGE("Application 'spirv-cross' not found. Can't compile compute shaders. Some functionality will be unavailable. You can install it by e.g. installing the Vulkan SDK.")
 		else()
-			# Determine target for shader compiler
-			if (IOS)
-				set(METAL_SDK_TARGET "iphonesimulator")
-			else()
-				set(METAL_SDK_TARGET "macosx")
-			endif()
-
 			# Compile Metal shaders
 			foreach(SHADER ${JOLT_PHYSICS_SHADERS})
 				cmake_path(GET SHADER STEM SHADER_STEM) # Filename without extension
 				set(SPV_SHADER "${CMAKE_CURRENT_BINARY_DIR}/${SHADER_STEM}.spv")
 				set(MTL_SHADER "${CMAKE_CURRENT_BINARY_DIR}/${SHADER_STEM}.metal")
 				set(AIR_SHADER "${CMAKE_CURRENT_BINARY_DIR}/${SHADER_STEM}.air")
+				# Note: We compile to SPIR-V without optimizations (-Od) because spirv-cross can generate incorrect MSL from optimized SPIR-V
+				# (e.g. it moved a buffer load past an increment of its index in HairCalculateCollisionPlanes). The Metal compiler optimizes the shader instead.
 				add_custom_command(OUTPUT ${AIR_SHADER}
-					COMMAND ${DXC_COMPILER} -E main -T cs_6_0 -I Jolt/Shaders -WX -O3 -all_resources_bound ${SHADER} -spirv -fvk-use-dx-layout -fspv-entrypoint-name=${SHADER_STEM} -Fo ${SPV_SHADER}
+					COMMAND ${DXC_COMPILER} -E main -T cs_6_0 -I Jolt/Shaders -WX -Od -all_resources_bound ${SHADER} -spirv -fvk-use-dx-layout -fspv-entrypoint-name=${SHADER_STEM} -Fo ${SPV_SHADER}
 					COMMAND ${SPIRV_CROSS_COMPILER} ${SPV_SHADER} --msl --output ${MTL_SHADER}
-					COMMAND xcrun -sdk ${METAL_SDK_TARGET} metal -c ${MTL_SHADER} -o ${AIR_SHADER}
+					COMMAND xcrun -sdk ${METAL_SDK_TARGET} metal -Wno-unused-variable -c ${MTL_SHADER} -o ${AIR_SHADER}
 					DEPENDS ${SHADER} ${JOLT_PHYSICS_SHADER_HEADERS} # Currently don't have a way to detect header dependencies, so making dependent on all
 					COMMENT "Compiling Metal ${SHADER}")
 				list(APPEND JOLT_PHYSICS_MTL_SHADERS ${AIR_SHADER})
 			endforeach()
 
-			# Link Metal shaders
-			set(JOLT_PHYSICS_METAL_LIB ${JOLT_PHYSICS_ROOT}/Shaders/Jolt.metallib)
+			# Link Metal shaders (output to the build folder since the library is different for macOS and iOS)
+			set(JOLT_PHYSICS_METAL_LIB ${CMAKE_CURRENT_BINARY_DIR}/Jolt.metallib)
 			add_custom_command(OUTPUT ${JOLT_PHYSICS_METAL_LIB}
 				COMMAND xcrun -sdk ${METAL_SDK_TARGET} metallib -o ${JOLT_PHYSICS_METAL_LIB} ${JOLT_PHYSICS_MTL_SHADERS}
 				DEPENDS ${JOLT_PHYSICS_MTL_SHADERS}
@@ -716,10 +723,64 @@ else()
 	set(JPH_USE_MTL OFF)
 endif()
 
+# WebGPU support
+if (JPH_USE_WGPU)
+	# WebGPU source files
+	set(JOLT_PHYSICS_SRC_FILES
+		${JOLT_PHYSICS_SRC_FILES}
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeBufferWGPU.cpp
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeBufferWGPU.h
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeQueueWGPU.cpp
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeQueueWGPU.h
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeShaderWGPU.cpp
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeShaderWGPU.h
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeSystemWGPU.cpp
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeSystemWGPU.h
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeSystemWGPUImpl.cpp
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/ComputeSystemWGPUImpl.h
+		${JOLT_PHYSICS_ROOT}/Compute/WGPU/IncludeWGPU.h
+	)
+
+	# Slang is used to compile the HLSL shaders to WGSL, it is part of the Vulkan SDK
+	find_program(SLANGC_COMPILER NAMES slangc HINTS "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin")
+	if (NOT SLANGC_COMPILER)
+		MESSAGE("Application 'slangc' not found. Can't compile compute shaders. Some functionality will be unavailable. You can install it by e.g. installing the Vulkan SDK.")
+	else()
+		# Compile WGSL shaders (output to the build folder)
+		# Note: Warning 30081 (implicit conversion from uint to bool is not recommended) is disabled as this is valid HLSL
+		file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Jolt/Shaders")
+		foreach(SHADER ${JOLT_PHYSICS_SHADERS})
+			cmake_path(GET SHADER STEM SHADER_STEM) # Filename without extension
+			set(WGSL_SHADER "${CMAKE_CURRENT_BINARY_DIR}/Jolt/Shaders/${SHADER_STEM}.wgsl")
+			add_custom_command(OUTPUT ${WGSL_SHADER}
+				COMMAND ${SLANGC_COMPILER} ${SHADER} -entry main -stage compute -target wgsl -no-mangle -DJPH_SHADER_WGSL -warnings-as-errors all -warnings-disable 30081 -o ${WGSL_SHADER}
+				DEPENDS ${SHADER} ${JOLT_PHYSICS_SHADER_HEADERS} # Currently don't have a way to detect header dependencies, so making dependent on all
+				COMMENT "Compiling WGSL ${SHADER}")
+			list(APPEND JOLT_PHYSICS_WGSL_SHADERS ${WGSL_SHADER})
+		endforeach()
+
+		# Folder that contains the WGSL shaders
+		set(JOLT_PHYSICS_WGSL_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/Jolt/Shaders")
+
+		# Group intermediate files
+		source_group(Intermediate FILES ${JOLT_PHYSICS_WGSL_SHADERS})
+	endif()
+endif()
+
 # Vulkan support
+if (JPH_USE_VK AND EMSCRIPTEN)
+	set(JPH_USE_VK OFF)
+endif()
+
 if (JPH_USE_VK)
 	find_package(Vulkan)
-	if (Vulkan_FOUND)
+	if (Vulkan_FOUND AND (NOT Vulkan_GLSLC_EXECUTABLE OR NOT EXISTS "${Vulkan_GLSLC_EXECUTABLE}"))
+		# E.g. when cross compiling, the Vulkan headers/library may be found while the shader compilers are not.
+		# The path may also be stale in the CMake cache (e.g. when the Vulkan SDK was uninstalled), so remove it from the cache to search again on the next configure.
+		MESSAGE("Vulkan found but application 'glslc' not found. Can't compile shaders, disabling Vulkan support. You can install it by installing the Vulkan SDK.")
+		unset(Vulkan_GLSLC_EXECUTABLE CACHE)
+		set(JPH_USE_VK OFF)
+	elseif (Vulkan_FOUND)
 		# Vulkan source files
 		set(JOLT_PHYSICS_SRC_FILES
 			${JOLT_PHYSICS_SRC_FILES}
@@ -788,7 +849,7 @@ if (JPH_BUILD_SHARED_LIBS)
 else()
 	set(JPH_LIB_TYPE STATIC)
 endif()
-add_library(Jolt ${JPH_LIB_TYPE} ${JOLT_PHYSICS_SRC_FILES} ${JOLT_PHYSICS_SHADERS} ${JOLT_PHYSICS_SHADER_HEADERS} ${JOLT_PHYSICS_DXIL_SHADERS} ${JOLT_PHYSICS_SPV_SHADERS} ${JOLT_PHYSICS_METAL_LIB})
+add_library(Jolt ${JPH_LIB_TYPE} ${JOLT_PHYSICS_SRC_FILES} ${JOLT_PHYSICS_SHADERS} ${JOLT_PHYSICS_SHADER_HEADERS} ${JOLT_PHYSICS_DXIL_SHADERS} ${JOLT_PHYSICS_SPV_SHADERS} ${JOLT_PHYSICS_METAL_LIB} ${JOLT_PHYSICS_WGSL_SHADERS})
 add_library(Jolt::Jolt ALIAS Jolt)
 
 if (JPH_BUILD_SHARED_LIBS)
@@ -830,8 +891,8 @@ else()
 	target_precompile_headers(Jolt PRIVATE "$<$<NOT:$<CONFIG:ReleaseCoverage>>:${JOLT_PHYSICS_ROOT}/Jolt.h>")
 endif()
 
-# Set the NDEBUG define for release builds
-target_compile_definitions(Jolt PUBLIC "$<$<CONFIG:Release,Distribution,ReleaseASAN,ReleaseUBSAN,ReleaseTSAN,ReleaseCoverage>:NDEBUG>")
+# Set the JPH_DEBUG define for debug builds (not when installing the library)
+target_compile_definitions(Jolt PUBLIC "$<BUILD_INTERFACE:$<$<CONFIG:Debug>:JPH_DEBUG>>")
 
 # ASAN and TSAN should use the default allocators
 target_compile_definitions(Jolt PUBLIC "$<$<CONFIG:ReleaseASAN,ReleaseTSAN>:JPH_DISABLE_TEMP_ALLOCATOR;JPH_DISABLE_CUSTOM_ALLOCATOR>")
@@ -844,6 +905,11 @@ endif()
 # Setting the disable custom allocator flag
 if (DISABLE_CUSTOM_ALLOCATOR)
 	target_compile_definitions(Jolt PUBLIC JPH_DISABLE_CUSTOM_ALLOCATOR)
+endif()
+
+# Setting the disable VSX flag
+if (NOT USE_VSX)
+	target_compile_definitions(Jolt PUBLIC JPH_DISABLE_VSX)
 endif()
 
 # Setting enable asserts flag
@@ -864,10 +930,6 @@ endif()
 # Setting to determine number of bits in ObjectLayer
 if (OBJECT_LAYER_BITS)
 	target_compile_definitions(Jolt PUBLIC JPH_OBJECT_LAYER_BITS=${OBJECT_LAYER_BITS})
-endif()
-
-if (USE_STD_VECTOR)
-	target_compile_definitions(Jolt PUBLIC JPH_USE_STD_VECTOR)
 endif()
 
 # Setting to periodically trace broadphase stats to help determine if the broadphase layer configuration is optimal
@@ -903,6 +965,14 @@ if (JPH_USE_MTL)
 	target_compile_definitions(Jolt PUBLIC JPH_USE_MTL)
 
 	target_link_libraries(Jolt LINK_PUBLIC "-framework Foundation -framework Metal -framework MetalKit")
+endif()
+
+# Compile against WebGPU (using the WebGPU implementation of Dawn that is shipped as a port with emscripten)
+if (JPH_USE_WGPU)
+	target_compile_definitions(Jolt PUBLIC JPH_USE_WGPU)
+
+	target_compile_options(Jolt PUBLIC --use-port=emdawnwebgpu)
+	target_link_options(Jolt PUBLIC --use-port=emdawnwebgpu)
 endif()
 
 # Compile CPU compute support
@@ -990,8 +1060,12 @@ else()
 			target_compile_options(Jolt PUBLIC -msimd128 -msse4.2)
 		endif()
 		if (JPH_USE_WASM64)
-			target_compile_options(Jolt PUBLIC -sMEMORY64)
-			target_link_options(Jolt PUBLIC -sMEMORY64)
+			target_compile_options(Jolt PUBLIC -m64)
+			target_link_options(Jolt PUBLIC -m64)
+		endif()
+		if (JPH_USE_WASM_THREADS)
+			target_compile_options(Jolt PUBLIC -pthread)
+			target_link_options(Jolt PUBLIC -pthread)
 		endif()
 	elseif ("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "x86_64" OR "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "AMD64" OR "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "x86" OR "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "i386")
 		# x86 and x86_64
